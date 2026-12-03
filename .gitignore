@@ -1,0 +1,12 @@
+node_modules
+dist
+.next
+.turbo
+coverage
+.env
+.env.local
+*.log
+apps/web/next-env.d.ts
+playwright-report
+test-results
+backups/*.sql.gz
