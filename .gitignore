@@ -10,3 +10,6 @@ apps/web/next-env.d.ts
 playwright-report
 test-results
 backups/*.sql.gz
+test-results/
+playwright-report/
+*.tsbuildinfo

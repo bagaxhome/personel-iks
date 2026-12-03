@@ -1,0 +1,72 @@
+{
+  "app": {
+    "name": "HRIS",
+    "fullName": "Human Resources Information System"
+  },
+  "nav": {
+    "home": "Home",
+    "employees": "Employees",
+    "organization": "Organization",
+    "headcount": "Headcount",
+    "profile": "My profile",
+    "users": "Users",
+    "roles": "Roles & permissions",
+    "audit": "Audit log",
+    "security": "Security",
+    "logout": "Sign out"
+  },
+  "auth": {
+    "title": "Sign in",
+    "email": "Email",
+    "password": "Password",
+    "totp": "Verification code",
+    "totpHint": "6-digit code from your authenticator app",
+    "submit": "Sign in",
+    "kvkk": "Your personal data is processed under Turkish Law No. 6698 (KVKK)."
+  },
+  "common": {
+    "search": "Ara",
+    "save": "Kaydet",
+    "cancel": "Vazgeç",
+    "add": "Ekle",
+    "edit": "Düzenle",
+    "delete": "Sil",
+    "export": "Excel'e aktar",
+    "import": "Excel'den içe aktar",
+    "loading": "Yükleniyor…",
+    "empty": "Kayıt bulunamadı",
+    "all": "Tümü",
+    "previous": "Önceki",
+    "next": "Sonraki",
+    "page": "Sayfa {page} / {total}",
+    "total": "{count} kayıt"
+  },
+  "employee": {
+    "new": "Yeni personel",
+    "employeeNo": "Sicil no",
+    "firstName": "Ad",
+    "lastName": "Soyad",
+    "fullName": "Ad soyad",
+    "nationalId": "Kimlik no",
+    "birthDate": "Doğum tarihi",
+    "birthPlace": "Doğum yeri",
+    "gender": "Cinsiyet",
+    "maritalStatus": "Medeni durum",
+    "bloodType": "Kan grubu",
+    "phone": "Telefon",
+    "workEmail": "İş e-postası",
+    "personalEmail": "Kişisel e-posta",
+    "address": "Adres",
+    "sgkNo": "SGK sicil no",
+    "hireDate": "İşe giriş",
+    "employmentType": "Çalışma şekli",
+    "status": "Durum",
+    "branch": "Şube",
+    "orgUnit": "Birim",
+    "position": "Pozisyon",
+    "manager": "Bağlı yönetici",
+    "militaryStatus": "Askerlik durumu",
+    "disability": "Engellilik oranı (%)",
+    "salary": "Brüt maaş"
+  }
+}
