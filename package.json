@@ -1,0 +1,29 @@
+{
+  "name": "personel-iks",
+  "private": true,
+  "version": "0.1.0",
+  "description": "İnsan Kaynakları ve Personel Takip Sistemi",
+  "packageManager": "pnpm@10.28.0",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "db:generate": "pnpm --filter @iks/db generate",
+    "db:migrate": "pnpm --filter @iks/db migrate:deploy",
+    "db:migrate:dev": "pnpm --filter @iks/db migrate:dev",
+    "db:seed": "pnpm --filter @iks/db seed",
+    "db:reset": "pnpm --filter @iks/db reset"
+  },
+  "devDependencies": {
+    "turbo": "2.5.8",
+    "typescript": "5.8.3",
+    "prettier": "3.5.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["argon2", "@prisma/client", "@prisma/engines", "prisma", "esbuild", "@nestjs/core", "sharp", "unrs-resolver"]
+  }
+}
