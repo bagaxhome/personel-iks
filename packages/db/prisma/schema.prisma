@@ -1,0 +1,722 @@
+// İKYS — Faz 1 veritabanı şeması
+// Ortak kurallar:
+//  - Tüm kimlikler UUID.
+//  - tenantId: tek şirket kararı gereği sabit tek değer (DEFAULT_TENANT_ID); ileride çoklu şirkete geçiş için tutulur.
+//  - deletedAt: soft delete. Kayıtlar fiziksel olarak silinmez (Prisma extension ile).
+//  - *Enc alanları: AES-256-GCM ile uygulama katmanında şifreli (bytea). *Hash: HMAC-SHA256 blind index (eşitlik araması).
+//  - Veritabanı ICU tr-TR collation ile oluşturulur (Türkçe sıralama).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// Kimlik ve yetki
+// ============================================================
+
+model Tenant {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  slug      String   @unique
+  /// SMTP, oturum süresi, şifre politikası vb. (json)
+  settings  Json     @default("{}")
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("tenants")
+}
+
+model User {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  email            String
+  passwordHash     String
+  employeeId       String?   @unique @db.Uuid
+  employee         Employee? @relation(fields: [employeeId], references: [id])
+  isActive         Boolean   @default(true)
+  mustChangePassword Boolean @default(false)
+  totpSecretEnc    Bytes?
+  totpEnabled      Boolean   @default(false)
+  failedLoginCount Int       @default(0)
+  lockedUntil      DateTime?
+  lastLoginAt      DateTime?
+  passwordChangedAt DateTime?
+  locale           String    @default("tr")
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  createdById      String?   @db.Uuid
+  updatedById      String?   @db.Uuid
+  deletedAt        DateTime?
+  deletedById      String?   @db.Uuid
+
+  roles          UserRole[]
+  refreshTokens  RefreshToken[]
+  resetTokens    PasswordResetToken[]
+
+  @@index([tenantId, email])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id])
+  tokenHash String    @unique
+  /// Aynı oturumdan türeyen token ailesi; yeniden kullanım tespitinde tüm aile iptal edilir.
+  familyId  String    @db.Uuid
+  userAgent String?
+  ip        String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  replacedById String? @db.Uuid
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+model Role {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  name        String
+  code        String
+  description String?
+  /// Hazır 5 rol silinemez.
+  isSystem    Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  permissions RolePermission[]
+  users       UserRole[]
+
+  @@index([tenantId, code])
+  @@map("roles")
+}
+
+model Permission {
+  id          String @id @default(uuid()) @db.Uuid
+  code        String @unique
+  module      String
+  action      String
+  description String
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+enum PermissionScope {
+  own
+  team
+  branch
+  company
+  all
+}
+
+model RolePermission {
+  id           String          @id @default(uuid()) @db.Uuid
+  roleId       String          @db.Uuid
+  role         Role            @relation(fields: [roleId], references: [id])
+  permissionId String          @db.Uuid
+  permission   Permission      @relation(fields: [permissionId], references: [id])
+  scope        PermissionScope
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id])
+  roleId    String   @db.Uuid
+  role      Role     @relation(fields: [roleId], references: [id])
+  /// Rolü bir şirket/şube ile sınırlamak için (opsiyonel)
+  companyId String?  @db.Uuid
+  branchId  String?  @db.Uuid
+  createdAt DateTime @default(now())
+
+  @@unique([userId, roleId])
+  @@map("user_roles")
+}
+
+model LoginAttempt {
+  id        String   @id @default(uuid()) @db.Uuid
+  email     String
+  userId    String?  @db.Uuid
+  ip        String?
+  userAgent String?
+  success   Boolean
+  reason    String?
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@map("login_attempts")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  user      User      @relation(fields: [userId], references: [id])
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@map("password_reset_tokens")
+}
+
+// ============================================================
+// Organizasyon
+// ============================================================
+
+model Company {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  title          String
+  shortName      String?
+  taxOffice      String?
+  taxNumber      String?
+  mersisNo       String?
+  sgkWorkplaceNo String?
+  address        String?
+  phone          String?
+  email          String?
+  logoKey        String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdById    String?   @db.Uuid
+  updatedById    String?   @db.Uuid
+  deletedAt      DateTime?
+  deletedById    String?   @db.Uuid
+
+  branches    Branch[]
+  orgUnits    OrgUnit[]
+  positions   Position[]
+  costCenters CostCenter[]
+  assignments EmploymentAssignment[]
+
+  @@map("companies")
+}
+
+model Branch {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  companyId      String    @db.Uuid
+  company        Company   @relation(fields: [companyId], references: [id])
+  name           String
+  code           String
+  city           String?
+  district       String?
+  address        String?
+  sgkWorkplaceNo String?
+  isHeadquarters Boolean   @default(false)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdById    String?   @db.Uuid
+  updatedById    String?   @db.Uuid
+  deletedAt      DateTime?
+  deletedById    String?   @db.Uuid
+
+  orgUnits    OrgUnit[]
+  assignments EmploymentAssignment[]
+
+  @@index([companyId])
+  @@map("branches")
+}
+
+enum OrgUnitType {
+  DEPARTMENT
+  UNIT
+}
+
+model OrgUnit {
+  id                String      @id @default(uuid()) @db.Uuid
+  tenantId          String      @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  companyId         String      @db.Uuid
+  company           Company     @relation(fields: [companyId], references: [id])
+  branchId          String?     @db.Uuid
+  branch            Branch?     @relation(fields: [branchId], references: [id])
+  parentId          String?     @db.Uuid
+  parent            OrgUnit?    @relation("OrgTree", fields: [parentId], references: [id])
+  children          OrgUnit[]   @relation("OrgTree")
+  type              OrgUnitType
+  name              String
+  code              String
+  managerEmployeeId String?     @db.Uuid
+  manager           Employee?   @relation("OrgUnitManager", fields: [managerEmployeeId], references: [id])
+  costCenterId      String?     @db.Uuid
+  costCenter        CostCenter? @relation(fields: [costCenterId], references: [id])
+  sortOrder         Int         @default(0)
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  createdById       String?     @db.Uuid
+  updatedById       String?     @db.Uuid
+  deletedAt         DateTime?
+  deletedById       String?     @db.Uuid
+
+  headcountSlots HeadcountSlot[]
+  assignments    EmploymentAssignment[]
+
+  @@index([companyId])
+  @@index([parentId])
+  @@map("org_units")
+}
+
+model Position {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  companyId      String    @db.Uuid
+  company        Company   @relation(fields: [companyId], references: [id])
+  title          String
+  code           String
+  level          Int?
+  jobDescription String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdById    String?   @db.Uuid
+  updatedById    String?   @db.Uuid
+  deletedAt      DateTime?
+  deletedById    String?   @db.Uuid
+
+  headcountSlots HeadcountSlot[]
+  assignments    EmploymentAssignment[]
+
+  @@index([companyId])
+  @@map("positions")
+}
+
+/// Kadro: bir birimde bir pozisyon için planlanan kişi sayısı. Dolu sayı aktif atamalardan hesaplanır.
+model HeadcountSlot {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  orgUnitId    String    @db.Uuid
+  orgUnit      OrgUnit   @relation(fields: [orgUnitId], references: [id])
+  positionId   String    @db.Uuid
+  position     Position  @relation(fields: [positionId], references: [id])
+  plannedCount Int
+  validFrom    DateTime  @default(now()) @db.Date
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  createdById  String?   @db.Uuid
+  updatedById  String?   @db.Uuid
+  deletedAt    DateTime?
+  deletedById  String?   @db.Uuid
+
+  @@index([orgUnitId, positionId])
+  @@map("headcount_slots")
+}
+
+model CostCenter {
+  id          String       @id @default(uuid()) @db.Uuid
+  tenantId    String       @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  companyId   String       @db.Uuid
+  company     Company      @relation(fields: [companyId], references: [id])
+  code        String
+  name        String
+  parentId    String?      @db.Uuid
+  parent      CostCenter?  @relation("CostCenterTree", fields: [parentId], references: [id])
+  children    CostCenter[] @relation("CostCenterTree")
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  createdById String?      @db.Uuid
+  updatedById String?      @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?      @db.Uuid
+
+  orgUnits    OrgUnit[]
+  assignments EmploymentAssignment[]
+
+  @@index([companyId])
+  @@map("cost_centers")
+}
+
+// ============================================================
+// Personel özlük
+// ============================================================
+
+enum IdentityType {
+  TCKN
+  FOREIGN_ID
+  PASSPORT
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  DIVORCED
+  WIDOWED
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+}
+
+enum EmployeeStatus {
+  ACTIVE
+  ON_LEAVE
+  TERMINATED
+}
+
+enum MilitaryStatus {
+  DONE
+  EXEMPT
+  POSTPONED
+  NOT_APPLICABLE
+}
+
+model Employee {
+  id                  String          @id @default(uuid()) @db.Uuid
+  tenantId            String          @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  /// Sicil no: şirket bazında artışlı 6 hane (000001)
+  employeeNo          String
+  firstName           String
+  lastName            String
+  identityType        IdentityType    @default(TCKN)
+  nationalIdEnc       Bytes
+  nationalIdHash      String
+  birthDate           DateTime        @db.Date
+  birthPlace          String?
+  gender              Gender
+  maritalStatus       MaritalStatus?
+  nationality         String          @default("TR")
+  bloodTypeEnc        Bytes?
+  photoKey            String?
+  phone               String?
+  personalEmail       String?
+  workEmail           String?
+  addressEnc          Bytes?
+  city                String?
+  district            String?
+  sgkNoEnc            Bytes?
+  hireDate            DateTime        @db.Date
+  /// Kıdeme esas başlangıç (önceki hizmetler sayılıyorsa farklı olabilir)
+  seniorityStartDate  DateTime?       @db.Date
+  employmentType      EmploymentType
+  status              EmployeeStatus  @default(ACTIVE)
+  militaryStatus      MilitaryStatus?
+  disabilityDegreeEnc Bytes?
+  healthNotesEnc      Bytes?
+  terminationDate     DateTime?       @db.Date
+  terminationReason   String?
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  createdById         String?         @db.Uuid
+  updatedById         String?         @db.Uuid
+  deletedAt           DateTime?
+  deletedById         String?         @db.Uuid
+
+  user              User?
+  managedUnits      OrgUnit[]              @relation("OrgUnitManager")
+  assignments       EmploymentAssignment[] @relation("AssignmentEmployee")
+  managedAssignments EmploymentAssignment[] @relation("AssignmentManager")
+  salaryRecords     SalaryRecord[]
+  emergencyContacts EmergencyContact[]
+  educations        Education[]
+  certifications    Certification[]
+  languages         EmployeeLanguage[]
+  drivingLicenses   DrivingLicense[]
+  familyMembers     FamilyMember[]
+  bankAccounts      BankAccount[]
+
+  @@index([tenantId, employeeNo])
+  @@index([nationalIdHash])
+  @@index([lastName, firstName])
+  @@index([status])
+  @@map("employees")
+}
+
+model EmergencyContact {
+  id          String    @id @default(uuid()) @db.Uuid
+  employeeId  String    @db.Uuid
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  fullName    String
+  relation    String
+  phone       String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  @@index([employeeId])
+  @@map("emergency_contacts")
+}
+
+/// Tarihçeli iş bilgisi: her görev/departman/yönetici değişikliği yeni satır açar, öncekinin validTo'su kapanır.
+model EmploymentAssignment {
+  id                String      @id @default(uuid()) @db.Uuid
+  tenantId          String      @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  employeeId        String      @db.Uuid
+  employee          Employee    @relation("AssignmentEmployee", fields: [employeeId], references: [id])
+  companyId         String      @db.Uuid
+  company           Company     @relation(fields: [companyId], references: [id])
+  branchId          String      @db.Uuid
+  branch            Branch      @relation(fields: [branchId], references: [id])
+  orgUnitId         String      @db.Uuid
+  orgUnit           OrgUnit     @relation(fields: [orgUnitId], references: [id])
+  positionId        String      @db.Uuid
+  position          Position    @relation(fields: [positionId], references: [id])
+  managerEmployeeId String?     @db.Uuid
+  manager           Employee?   @relation("AssignmentManager", fields: [managerEmployeeId], references: [id])
+  costCenterId      String?     @db.Uuid
+  costCenter        CostCenter? @relation(fields: [costCenterId], references: [id])
+  validFrom         DateTime    @db.Date
+  /// null = güncel atama
+  validTo           DateTime?   @db.Date
+  changeReason      String?
+  createdAt         DateTime    @default(now())
+  updatedAt         DateTime    @updatedAt
+  createdById       String?     @db.Uuid
+  updatedById       String?     @db.Uuid
+  deletedAt         DateTime?
+  deletedById       String?     @db.Uuid
+
+  @@index([employeeId, validTo])
+  @@index([orgUnitId, validTo])
+  @@index([managerEmployeeId, validTo])
+  @@map("employment_assignments")
+}
+
+enum PayType {
+  MONTHLY
+  DAILY
+  HOURLY
+}
+
+/// Tarihçeli maaş. Tutar şifreli saklanır.
+model SalaryRecord {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  employeeId     String    @db.Uuid
+  employee       Employee  @relation(fields: [employeeId], references: [id])
+  grossAmountEnc Bytes
+  currency       String    @default("TRY")
+  payType        PayType   @default(MONTHLY)
+  validFrom      DateTime  @db.Date
+  validTo        DateTime? @db.Date
+  reason         String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  createdById    String?   @db.Uuid
+  updatedById    String?   @db.Uuid
+  deletedAt      DateTime?
+  deletedById    String?   @db.Uuid
+
+  @@index([employeeId, validTo])
+  @@map("salary_records")
+}
+
+enum EducationLevel {
+  PRIMARY
+  MIDDLE
+  HIGH_SCHOOL
+  ASSOCIATE
+  BACHELOR
+  MASTER
+  DOCTORATE
+}
+
+model Education {
+  id             String         @id @default(uuid()) @db.Uuid
+  employeeId     String         @db.Uuid
+  employee       Employee       @relation(fields: [employeeId], references: [id])
+  level          EducationLevel
+  school         String
+  department     String?
+  startYear      Int?
+  graduationYear Int?
+  isGraduated    Boolean        @default(true)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  createdById    String?        @db.Uuid
+  updatedById    String?        @db.Uuid
+  deletedAt      DateTime?
+  deletedById    String?        @db.Uuid
+
+  @@index([employeeId])
+  @@map("educations")
+}
+
+model Certification {
+  id          String    @id @default(uuid()) @db.Uuid
+  employeeId  String    @db.Uuid
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  name        String
+  issuer      String?
+  issueDate   DateTime? @db.Date
+  expiryDate  DateTime? @db.Date
+  /// Faz 2: doküman modülüne bağlanacak
+  documentId  String?   @db.Uuid
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  @@index([employeeId])
+  @@index([expiryDate])
+  @@map("certifications")
+}
+
+model EmployeeLanguage {
+  id          String    @id @default(uuid()) @db.Uuid
+  employeeId  String    @db.Uuid
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  language    String
+  level       String
+  certificate String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  @@index([employeeId])
+  @@map("employee_languages")
+}
+
+model DrivingLicense {
+  id          String    @id @default(uuid()) @db.Uuid
+  employeeId  String    @db.Uuid
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  classes     String[]
+  licenseNo   String?
+  issueDate   DateTime? @db.Date
+  expiryDate  DateTime? @db.Date
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  @@index([employeeId])
+  @@map("driving_licenses")
+}
+
+enum FamilyRelation {
+  SPOUSE
+  CHILD
+  MOTHER
+  FATHER
+  OTHER
+}
+
+model FamilyMember {
+  id                  String         @id @default(uuid()) @db.Uuid
+  employeeId          String         @db.Uuid
+  employee            Employee       @relation(fields: [employeeId], references: [id])
+  relation            FamilyRelation
+  fullName            String
+  nationalIdEnc       Bytes?
+  birthDate           DateTime?      @db.Date
+  gender              Gender?
+  isWorking           Boolean        @default(false)
+  isDependent         Boolean        @default(false)
+  hasHealthInsurance  Boolean        @default(false)
+  disabilityDegreeEnc Bytes?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  createdById         String?        @db.Uuid
+  updatedById         String?        @db.Uuid
+  deletedAt           DateTime?
+  deletedById         String?        @db.Uuid
+
+  @@index([employeeId])
+  @@map("family_members")
+}
+
+model BankAccount {
+  id          String    @id @default(uuid()) @db.Uuid
+  employeeId  String    @db.Uuid
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  bankName    String
+  ibanEnc     Bytes
+  ibanHash    String
+  ibanLast4   String
+  isPrimary   Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  createdById String?   @db.Uuid
+  updatedById String?   @db.Uuid
+  deletedAt   DateTime?
+  deletedById String?   @db.Uuid
+
+  @@index([employeeId])
+  @@index([ibanHash])
+  @@map("bank_accounts")
+}
+
+enum ImportStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model ImportJob {
+  id          String       @id @default(uuid()) @db.Uuid
+  tenantId    String       @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  type        String
+  fileName    String
+  fileKey     String
+  status      ImportStatus @default(PENDING)
+  totalRows   Int          @default(0)
+  successRows Int          @default(0)
+  /// Satır bazlı hata listesi: [{ row, field, message }]
+  errorReport Json?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  createdAt   DateTime     @default(now())
+  createdById String?      @db.Uuid
+
+  @@map("import_jobs")
+}
+
+// ============================================================
+// Denetim kaydı (yalnızca ekleme)
+// ============================================================
+
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  tenantId  String   @default("00000000-0000-0000-0000-000000000001") @db.Uuid
+  userId    String?  @db.Uuid
+  /// CREATE / UPDATE / DELETE / LOGIN / LOGIN_FAILED / LOGOUT / EXPORT / IMPORT / VIEW_SENSITIVE
+  action    String
+  entity    String
+  entityId  String?
+  before    Json?
+  after     Json?
+  ip        String?
+  userAgent String?
+  requestId String?
+  createdAt DateTime @default(now())
+
+  @@index([entity, entityId])
+  @@index([userId, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
